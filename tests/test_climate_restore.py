@@ -30,18 +30,35 @@ class ClimateRestoreTest(unittest.IsolatedAsyncioTestCase):
         )
         await entity._async_restore_previous_state()
 
+    async def test_native_temperatures_round_trip_through_restore_data(self):
+        entity = self.entity()
+        entity._temperature_sensor_entity_id = "sensor.room"
+        entity.hass.states.get = lambda _: SimpleNamespace(state="19.5")
+        await entity.async_set_temperature(temperature=22)
+
+        self.assertEqual(entity._attr_native_temperature_unit, climate.UnitOfTemperature.CELSIUS)
+        self.assertEqual(entity.native_current_temperature, 19.5)
+        snapshot = entity.extra_restore_state_data.as_dict()
+        self.assertEqual(snapshot["current_temperature"], 19.5)
+        self.assertEqual(snapshot["temperature"], 22)
+
+        restored = self.entity()
+        await self.restore(restored, snapshot)
+        self.assertEqual(restored.native_current_temperature, 19.5)
+        self.assertEqual(restored._attr_native_target_temperature, 22)
+
     async def test_repeated_unavailable_restarts_preserve_complete_snapshot(self):
         entity = self.entity()
         entity._attr_hvac_mode = HVACMode.HEAT
         entity._last_on_hvac_mode = HVACMode.HEAT
-        entity._attr_target_temperature = 21
+        entity._attr_native_target_temperature = 21
         entity._attr_fan_mode = "High"
         entity._attr_preset_mode = "eco"
         entity._attr_swing_mode = "30 Deg"
         entity._attr_swing_horizontal_mode = "Left"
         entity._last_swing_mode = "30 Deg"
         entity._last_swing_horizontal_mode = "Left"
-        entity._attr_current_temperature = 19.5
+        entity._attr_native_current_temperature = 19.5
         entity._attr_current_humidity = 65
         expected = json.loads(json.dumps(entity.extra_restore_state_data.as_dict()))
         for emitter in (None, SimpleNamespace(state="unavailable"), None):
@@ -67,7 +84,7 @@ class ClimateRestoreTest(unittest.IsolatedAsyncioTestCase):
         entity._async_send_current_state.assert_not_awaited()
         await entity.async_turn_on()
         self.assertEqual(entity._attr_hvac_mode, HVACMode.HEAT)
-        self.assertEqual(entity._attr_target_temperature, 21)
+        self.assertEqual(entity._attr_native_target_temperature, 21)
         entity._async_send_current_state.assert_awaited_once()
 
     async def test_extra_wins_and_invalid_fields_use_legacy(self):
@@ -78,7 +95,7 @@ class ClimateRestoreTest(unittest.IsolatedAsyncioTestCase):
         }, SimpleNamespace(state="cool", attributes={"temperature": 22, "fan_mode": "High"}))
         self.assertEqual(entity._attr_hvac_mode, HVACMode.HEAT)
         self.assertEqual(entity._last_on_hvac_mode, HVACMode.HEAT)
-        self.assertEqual(entity._attr_target_temperature, 22)
+        self.assertEqual(entity._attr_native_target_temperature, 22)
         self.assertEqual(entity._attr_fan_mode, "High")
 
     async def test_nonfinite_and_invalid_temperatures_fall_back(self):
@@ -87,20 +104,20 @@ class ClimateRestoreTest(unittest.IsolatedAsyncioTestCase):
                 entity = self.entity()
                 await self.restore(entity, {"version": 1, "temperature": value},
                                    SimpleNamespace(state="heat", attributes={"temperature": 21}))
-                self.assertEqual(entity._attr_target_temperature, 21)
+                self.assertEqual(entity._attr_native_target_temperature, 21)
 
     async def test_legacy_and_unknown_versions_restore_without_extra(self):
         for extra in (None, {"version": 99, "temperature": 24}, []):
             entity = self.entity()
             await self.restore(entity, extra, SimpleNamespace(state="heat", attributes={"temperature": 21}))
-            self.assertEqual(entity._attr_target_temperature, 21)
+            self.assertEqual(entity._attr_native_target_temperature, 21)
             self.assertEqual(entity._last_on_hvac_mode, HVACMode.HEAT)
 
     async def test_extra_without_legacy_and_temperature_clamping(self):
         for temperature, expected in ((10, 18), (40, 30)):
             entity = self.entity()
             await self.restore(entity, {"version": 1, "hvac_mode": "heat", "temperature": temperature})
-            self.assertEqual(entity._attr_target_temperature, expected)
+            self.assertEqual(entity._attr_native_target_temperature, expected)
 
     async def test_first_setup_quiet_but_unrecoverable_saved_state_warns(self):
         entity = self.entity()
@@ -109,7 +126,7 @@ class ClimateRestoreTest(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(climate._LOGGER, level="WARNING"):
             await self.restore(entity, state=SimpleNamespace(state="unknown", attributes={}))
         self.assertEqual(entity._attr_hvac_mode, HVACMode.OFF)
-        self.assertEqual(entity._attr_target_temperature, 24)
+        self.assertEqual(entity._attr_native_target_temperature, 24)
         entity._async_send_current_state.assert_not_awaited()
 
     async def test_restored_boost_and_dry_rules_still_apply(self):

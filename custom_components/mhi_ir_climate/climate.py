@@ -127,7 +127,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         | ClimateEntityFeature.TURN_OFF
     )
     _attr_target_temperature_step = 1
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _enable_turn_on_off_backwards_compatibility = False
 
     def __init__(
@@ -174,8 +174,8 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         self._attr_swing_mode = SWING_3D_AUTO
         self._attr_swing_horizontal_modes = list(SWING_HORIZONTAL_MODES)
         self._attr_swing_horizontal_mode = SWING_3D_AUTO
-        self._attr_target_temperature = DEFAULT_TARGET_TEMPERATURE
-        self._attr_current_temperature = None
+        self._attr_native_target_temperature = DEFAULT_TARGET_TEMPERATURE
+        self._attr_native_current_temperature = None
         self._attr_current_humidity = None
 
     async def async_added_to_hass(self) -> None:
@@ -207,12 +207,12 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         return state is not None and state.state != STATE_UNAVAILABLE
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         """Return the current room temperature."""
 
         return self._read_sensor_float(
             self._temperature_sensor_entity_id,
-            cast(float | None, self._attr_current_temperature),
+            cast(float | None, self._attr_native_current_temperature),
         )
 
     @property
@@ -273,7 +273,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
 
         temperature = kwargs.get(ATTR_TEMPERATURE)
         if temperature is not None:
-            self._attr_target_temperature = _clamp_temperature(temperature)
+            self._attr_native_target_temperature = _clamp_temperature(temperature)
 
         if hvac_mode := kwargs.get(ATTR_HVAC_MODE):
             await self.async_set_hvac_mode(hvac_mode)
@@ -389,14 +389,14 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         return MHIClimateExtraStoredData({
             ATTR_HVAC_MODE: self._attr_hvac_mode,
             ATTR_LAST_ON_HVAC_MODE: self._last_on_hvac_mode,
-            ATTR_TEMPERATURE: self._attr_target_temperature,
+            ATTR_TEMPERATURE: self._attr_native_target_temperature,
             ATTR_FAN_MODE: self._attr_fan_mode,
             ATTR_PRESET_MODE: self._attr_preset_mode,
             ATTR_SWING_MODE: self._attr_swing_mode,
             ATTR_SWING_HORIZONTAL_MODE: self._attr_swing_horizontal_mode,
             ATTR_LAST_SWING_MODE: self._last_swing_mode,
             ATTR_LAST_SWING_HORIZONTAL_MODE: self._last_swing_horizontal_mode,
-            ATTR_CURRENT_TEMPERATURE: self.current_temperature,
+            ATTR_CURRENT_TEMPERATURE: self.native_current_temperature,
             ATTR_CURRENT_HUMIDITY: self.current_humidity,
         })
 
@@ -447,7 +447,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
                 self._last_on_hvac_mode = last_on_hvac_mode
 
         if (temperature := attributes.get(ATTR_TEMPERATURE)) is not None:
-            self._attr_target_temperature = _clamp_temperature(temperature)
+            self._attr_native_target_temperature = _clamp_temperature(temperature)
 
         if (fan_mode := attributes.get(ATTR_FAN_MODE)) in FAN_MODES:
             self._attr_fan_mode = fan_mode
@@ -506,7 +506,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
                 ATTR_CURRENT_TEMPERATURE
             )
         ) is not None:
-            self._attr_current_temperature = _maybe_float(current_temperature)
+            self._attr_native_current_temperature = _maybe_float(current_temperature)
 
         if (
             current_humidity := attributes.get(ATTR_CURRENT_HUMIDITY)
@@ -536,7 +536,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         )
         mode = _hvac_mode_to_protocol_mode(command_hvac_mode)
         temperature = _clamp_temperature(
-            self._attr_target_temperature or DEFAULT_TARGET_TEMPERATURE
+            self._attr_native_target_temperature or DEFAULT_TARGET_TEMPERATURE
         )
 
         try:

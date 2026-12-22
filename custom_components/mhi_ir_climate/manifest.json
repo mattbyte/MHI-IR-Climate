@@ -11,5 +11,5 @@
   "config_flow": true,
   "iot_class": "assumed_state",
   "integration_type": "device",
-  "homeassistant": "2026.4.0"
+  "homeassistant": "2026.11.0"
 }

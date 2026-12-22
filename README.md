@@ -10,7 +10,7 @@ It creates a normal Home Assistant `climate` entity for an IR-only air condition
 
 ## ✅ What You Need
 
-- Home Assistant 2026.4.0 or newer.
+- Home Assistant 2026.11.0 or newer.
 - A native Home Assistant `infrared` emitter entity in the room with the air conditioner.
 - For supported Tuya/Zosung-style Zigbee IR blasters, use Zigbee2MQTT's native infrared support. This is the recommended method for exposing Zigbee IR blasters as native Home Assistant `infrared` emitter entities.
 - A supported Mitsubishi Heavy Industries ZSA/Avanti indoor unit or a compatible model using the same 19-byte command frame.
