@@ -1,3 +1,4 @@
+# Copyright (c) 2026 MHI IR Climate contributors
 """Config flow for MHI IR Climate."""
 
 from __future__ import annotations
@@ -5,7 +6,6 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.components import infrared
 from homeassistant.const import CONF_NAME
@@ -33,10 +33,9 @@ class MHIIRClimateConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(
-        config_entry: config_entries.ConfigEntry,
+        _config_entry: config_entries.ConfigEntry,
     ) -> config_entries.OptionsFlow:
         """Return the options flow."""
-
         return MHIIRClimateOptionsFlow()
 
     async def async_step_user(
@@ -44,7 +43,6 @@ class MHIIRClimateConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         user_input: dict[str, Any] | None = None,
     ) -> config_entries.ConfigFlowResult:
         """Create an MHI IR climate entity."""
-
         emitters = set(infrared.async_get_emitters(self.hass))
         if not emitters:
             return self.async_abort(reason="no_emitters")
@@ -76,7 +74,6 @@ class MHIIRClimateOptionsFlow(config_entries.OptionsFlow):
         user_input: dict[str, Any] | None = None,
     ) -> config_entries.ConfigFlowResult:
         """Update options."""
-
         data = {**self.config_entry.data, **self.config_entry.options}
         emitters = set(infrared.async_get_emitters(self.hass))
 
@@ -86,6 +83,13 @@ class MHIIRClimateOptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 for key in (CONF_TEMPERATURE_SENSOR, CONF_HUMIDITY_SENSOR):
                     user_input.setdefault(key, None)
+                if user_input[CONF_NAME] != data[CONF_NAME]:
+                    # Save both at once, so that the entry reloads only once.
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry,
+                        title=user_input[CONF_NAME],
+                        options=user_input,
+                    )
                 return self.async_create_entry(title="", data=user_input)
 
         return self.async_show_form(
@@ -101,7 +105,6 @@ def _validate_input(
     emitters: set[str],
 ) -> dict[str, str]:
     """Validate config flow input."""
-
     errors: dict[str, str] = {}
 
     if user_input[CONF_EMITTER_ENTITY_ID] not in emitters:
@@ -122,7 +125,6 @@ def _validate_input(
 
 def _schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
     """Return the flow schema."""
-
     defaults = defaults or {}
     emitter_default = defaults.get(CONF_EMITTER_ENTITY_ID)
     emitter_marker = (
@@ -153,7 +155,6 @@ def _add_optional_entity_selector(
     defaults: dict[str, Any],
 ) -> None:
     """Add an optional sensor entity selector to a schema."""
-
     default = defaults.get(key)
     marker = (
         vol.Optional(key, description={"suggested_value": default})

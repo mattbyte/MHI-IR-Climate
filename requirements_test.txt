@@ -1,0 +1,2 @@
+# The version matches the Home Assistant release to test against.
+pytest-homeassistant[bluetooth,infrared]==2026.12.3

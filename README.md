@@ -2,7 +2,10 @@
 
 ![MHI IR Climate logo](custom_components/mhi_ir_climate/brand/logo.png)
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+<!-- ha-marketplace:exclude-start -->
+[![Validate](https://github.com/mattbyte/MHI-IR-Climate/actions/workflows/validate.yml/badge.svg)](https://github.com/mattbyte/MHI-IR-Climate/actions/workflows/validate.yml)
+[![Test](https://github.com/mattbyte/MHI-IR-Climate/actions/workflows/test.yml/badge.svg)](https://github.com/mattbyte/MHI-IR-Climate/actions/workflows/test.yml)
+<!-- ha-marketplace:exclude-end -->
 
 MHI IR Climate is a Home Assistant custom integration for controlling Mitsubishi Heavy Industries ZSA-series air conditioners, commonly known as the Avanti series, through Home Assistant's native `infrared` platform.
 
@@ -31,19 +34,26 @@ Community reports in [issue #3](https://github.com/mattbyte/MHI-IR-Climate/issue
 
 These reports cover the functions listed above. A shared remote model is a useful compatibility clue, but does not establish support for every unit or feature.
 
-## 🚀 Installation With HACS
+<!-- ha-marketplace:exclude-start -->
+## 🚀 Installation
 
-1. In Home Assistant, open **HACS**.
-2. Open the three-dot menu and choose **Custom repositories**.
-3. Add `https://github.com/mattbyte/MHI-IR-Climate`.
-4. Select **Integration** as the category.
-5. Download **MHI IR Climate**.
-6. Restart Home Assistant.
-7. Go to **Settings** -> **Devices & services** -> **Add integration** and search for **MHI IR Climate**.
+Install through the Home Assistant Marketplace, which is built into Home Assistant and replaces the separate HACS integration.
+
+1. Open this repository in your Marketplace, then download **MHI IR Climate**:
+
+   [![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=mattbyte&repository=MHI-IR-Climate&category=integration)
+
+   Home Assistant offers to add it as a custom repository if it is not in the Marketplace catalog.
+2. Restart Home Assistant.
+
+To install without the Marketplace, copy `custom_components/mhi_ir_climate` into the `custom_components` folder of your Home Assistant configuration, then restart.
+<!-- ha-marketplace:exclude-end -->
 
 ## ⚙️ Configuration
 
-Add one integration entry per air conditioner.
+Add one integration entry per air conditioner, from **Settings** > **Devices & services** > **Add integration** or with this button:
+
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=mhi_ir_climate)
 
 During setup, choose:
 
@@ -55,7 +65,7 @@ During setup, choose:
 52aec31ae5f609f807ff004db25aa5ff007f80
 ```
 
-- **Room temperature sensor**: Optional sensor shown as the climate current temperature.
+- **Room temperature sensor**: Optional sensor shown as the climate current temperature. If the sensor becomes unavailable, its last reading stays on display.
 - **Room humidity sensor**: Optional sensor shown as the climate current humidity.
 
 The device model shown in Home Assistant is fixed as **MHI ZSA Series (Avanti)** because the current protocol profile is shared by the tested ZSA/Avanti units.
@@ -70,7 +80,7 @@ If a configured infrared emitter, temperature sensor, or humidity sensor is remo
 - Supports target temperatures from 18 C to 30 C in 1 C steps.
 - Supports fan speeds: `Auto`, `Very Low`, `Low`, `Medium`, and `High`.
 - Supports `Boost`, `Eco`, `Silent`, and `Night Setback` climate presets. Eco is available in every active mode except fan only, while `Night Setback` switches the entity to heat mode before sending the IR command.
-- Clears `Boost` in Home Assistant state after 15 minutes without sending another IR command.
+- Clears `Boost` in Home Assistant state after 15 minutes without sending another IR command, including when Home Assistant restarts in the meantime.
 - Keeps `Eco` active without a timeout and uses the unit's Eco fan override while preserving the selected fan speed in Home Assistant.
 - Supports vertical swing modes: `3D Auto`, `Stop`, `0 Deg`, `30 Deg`, `45 Deg`, `60 Deg`, `90 Deg`, and `Moving`.
 - Supports horizontal swing modes: `3D Auto`, `Stop`, `Hard Left`, `Left`, `Straight`, `Right`, `Hard Right`, `Wide`, `Narrow`, and `Moving`.
@@ -80,6 +90,8 @@ If a configured infrared emitter, temperature sensor, or humidity sensor is remo
 - Restores the last HVAC mode, target temperature, fan mode, preset, and swing mode after Home Assistant restarts.
 
 Climate settings are saved separately from entity availability. If the infrared emitter is unavailable during a restart or integration reload, the climate entity stays unavailable but retains its remembered settings until the emitter returns. Restoration and emitter recovery do not automatically transmit IR.
+
+If the emitter reports an error, the command is not kept: Home Assistant shows an error and the entity stays as it was, so you can try again.
 
 Existing saved states are supported on upgrade. Settings already lost by an older version cannot be reconstructed: reselect the intended mode and temperature once. Incomplete saved settings produce a warning in the Home Assistant log. Persistence uses Home Assistant's normal restore-storage lifecycle; abrupt power loss may still lose changes made since its last save.
 
@@ -112,3 +124,5 @@ For supported Zosung/Tuya Zigbee IR blasters, Zigbee2MQTT's native infrared supp
 The protocol builder in `custom_components/mhi_ir_climate/ir_protocol.py` is based on decoded IR captures and the original working pyscript encoder. It keeps the MHI frame manipulation local to this integration and leaves IR transport and Zigbee payload encoding to Home Assistant's native infrared emitter layer.
 
 Installation position uses mask `0x60` in byte 17. The default base frame contains `0x60`, meaning **leave the stored position unchanged**, rather than an unconfigured or fourth position. Explicit position commands encode `Left = 0x00`, `Right = 0x20`, or `Centre = 0x40`. Normal commands preserve these bits from the configured base frame; changing them in a custom base frame changes that behavior.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, tests, and release process.
