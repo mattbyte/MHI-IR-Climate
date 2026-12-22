@@ -2,7 +2,10 @@
 
 ![MHI IR Climate logo](custom_components/mhi_ir_climate/brand/logo.png)
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+<!-- ha-marketplace:exclude-start -->
+[![Validate](https://github.com/mattbyte/MHI-IR-Climate/actions/workflows/validate.yml/badge.svg)](https://github.com/mattbyte/MHI-IR-Climate/actions/workflows/validate.yml)
+[![Test](https://github.com/mattbyte/MHI-IR-Climate/actions/workflows/test.yml/badge.svg)](https://github.com/mattbyte/MHI-IR-Climate/actions/workflows/test.yml)
+<!-- ha-marketplace:exclude-end -->
 
 MHI IR Climate is a Home Assistant custom integration for controlling Mitsubishi Heavy Industries ZSA-series air conditioners, commonly known as the Avanti series, through Home Assistant's native `infrared` platform.
 
@@ -31,19 +34,26 @@ Community reports in [issue #3](https://github.com/mattbyte/MHI-IR-Climate/issue
 
 These reports cover the functions listed above. A shared remote model is a useful compatibility clue, but does not establish support for every unit or feature.
 
-## 🚀 Installation With HACS
+<!-- ha-marketplace:exclude-start -->
+## 🚀 Installation
 
-1. In Home Assistant, open **HACS**.
-2. Open the three-dot menu and choose **Custom repositories**.
-3. Add `https://github.com/mattbyte/MHI-IR-Climate`.
-4. Select **Integration** as the category.
-5. Download **MHI IR Climate**.
-6. Restart Home Assistant.
-7. Go to **Settings** -> **Devices & services** -> **Add integration** and search for **MHI IR Climate**.
+Install through the Home Assistant Marketplace, which is built into Home Assistant and replaces the separate HACS integration.
+
+1. Open this repository in your Marketplace, then download **MHI IR Climate**:
+
+   [![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=mattbyte&repository=MHI-IR-Climate&category=integration)
+
+   Home Assistant offers to add it as a custom repository if it is not in the Marketplace catalog.
+2. Restart Home Assistant.
+
+To install without the Marketplace, copy `custom_components/mhi_ir_climate` into the `custom_components` folder of your Home Assistant configuration, then restart.
+<!-- ha-marketplace:exclude-end -->
 
 ## ⚙️ Configuration
 
-Add one integration entry per air conditioner.
+Add one integration entry per air conditioner, from **Settings** > **Devices & services** > **Add integration** or with this button:
+
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=mhi_ir_climate)
 
 During setup, choose:
 
@@ -112,3 +122,5 @@ For supported Zosung/Tuya Zigbee IR blasters, Zigbee2MQTT's native infrared supp
 The protocol builder in `custom_components/mhi_ir_climate/ir_protocol.py` is based on decoded IR captures and the original working pyscript encoder. It keeps the MHI frame manipulation local to this integration and leaves IR transport and Zigbee payload encoding to Home Assistant's native infrared emitter layer.
 
 Installation position uses mask `0x60` in byte 17. The default base frame contains `0x60`, meaning **leave the stored position unchanged**, rather than an unconfigured or fourth position. Explicit position commands encode `Left = 0x00`, `Right = 0x20`, or `Centre = 0x40`. Normal commands preserve these bits from the configured base frame; changing them in a custom base frame changes that behavior.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, tests, and release process.
