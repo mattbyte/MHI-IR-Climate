@@ -74,6 +74,17 @@ class Platform(str, Enum):
 
 class UnitOfTemperature(str, Enum):
     CELSIUS = "°C"
+    FAHRENHEIT = "°F"
+
+
+class TemperatureConverter:
+    VALID_UNITS = set(UnitOfTemperature)
+
+    @staticmethod
+    def convert(value, from_unit, to_unit):
+        if (from_unit, to_unit) != ("°F", "°C"):
+            raise AssertionError((from_unit, to_unit))
+        return (value - 32) / 1.8
 
 
 class _Command:
@@ -119,6 +130,7 @@ def _install_home_assistant_stubs() -> None:
     _module(
         "homeassistant.const",
         ATTR_TEMPERATURE="temperature",
+        ATTR_UNIT_OF_MEASUREMENT="unit_of_measurement",
         CONF_NAME="name",
         PRECISION_TENTHS=0.1,
         STATE_UNAVAILABLE="unavailable",
@@ -133,6 +145,8 @@ def _install_home_assistant_stubs() -> None:
         callback=lambda function: function,
     )
     _module("homeassistant.exceptions", HomeAssistantError=HomeAssistantError)
+    _module("homeassistant.util", package=True)
+    _module("homeassistant.util.unit_conversion", TemperatureConverter=TemperatureConverter)
     _module("homeassistant.helpers", package=True)
     _module(
         "homeassistant.helpers.entity_platform",

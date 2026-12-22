@@ -24,6 +24,7 @@ from homeassistant.components.climate.const import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_TEMPERATURE,
+    ATTR_UNIT_OF_MEASUREMENT,
     CONF_NAME,
     PRECISION_TENTHS,
     STATE_UNAVAILABLE,
@@ -35,6 +36,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     ATTR_INFRARED_EMITTER_ENTITY_ID,
@@ -213,6 +215,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         return self._read_sensor_float(
             self._temperature_sensor_entity_id,
             cast(float | None, self._attr_native_current_temperature),
+            temperature_unit=self._attr_native_temperature_unit,
         )
 
     @property
@@ -568,6 +571,8 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         self,
         entity_id: str | None,
         fallback: float | None,
+        *,
+        temperature_unit: str | None = None,
     ) -> float | None:
         """Read a numeric sensor state."""
 
@@ -578,7 +583,19 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         if state is None:
             return fallback
 
-        return _state_float(state, fallback)
+        if temperature_unit is None:
+            return _state_float(state, fallback)
+
+        # Restored temperatures are already native. Convert only live readings.
+        value = _state_float(state, None)
+        if value is None or not isfinite(value):
+            return fallback
+        unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+        if unit is None or unit == temperature_unit:
+            return value
+        if unit not in TemperatureConverter.VALID_UNITS:
+            return fallback
+        return TemperatureConverter.convert(value, unit, temperature_unit)
 
     def _set_vertical_swing_mode(self, swing_mode: str) -> None:
         """Update vertical swing and keep 3D Auto axes coupled."""

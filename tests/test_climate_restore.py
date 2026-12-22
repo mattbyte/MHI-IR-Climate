@@ -33,19 +33,41 @@ class ClimateRestoreTest(unittest.IsolatedAsyncioTestCase):
     async def test_native_temperatures_round_trip_through_restore_data(self):
         entity = self.entity()
         entity._temperature_sensor_entity_id = "sensor.room"
-        entity.hass.states.get = lambda _: SimpleNamespace(state="19.5")
+        entity.hass.states.get = lambda _: SimpleNamespace(
+            state="67.1", attributes={"unit_of_measurement": "°F"}
+        )
         await entity.async_set_temperature(temperature=22)
 
         self.assertEqual(entity._attr_native_temperature_unit, climate.UnitOfTemperature.CELSIUS)
-        self.assertEqual(entity.native_current_temperature, 19.5)
+        self.assertAlmostEqual(entity.native_current_temperature, 19.5)
         snapshot = entity.extra_restore_state_data.as_dict()
-        self.assertEqual(snapshot["current_temperature"], 19.5)
+        self.assertAlmostEqual(snapshot["current_temperature"], 19.5)
         self.assertEqual(snapshot["temperature"], 22)
 
         restored = self.entity()
         await self.restore(restored, snapshot)
-        self.assertEqual(restored.native_current_temperature, 19.5)
+        self.assertAlmostEqual(restored.native_current_temperature, 19.5)
         self.assertEqual(restored._attr_native_target_temperature, 22)
+
+    def test_room_sensor_uses_reported_unit_and_preserves_native_fallback(self):
+        entity = self.entity()
+        entity._temperature_sensor_entity_id = "sensor.room"
+        entity._attr_native_current_temperature = 20
+        sensor = SimpleNamespace()
+        entity.hass.states.get = lambda _: sensor
+        for value, unit, expected in (
+            ("74.174", "°F", 23.43),
+            ("23.43", "°C", 23.43),
+            ("23.43", None, 23.43),
+            ("unavailable", "°F", 20),
+            ("unknown", "°F", 20),
+            ("nan", "°F", 20),
+            ("50", "%", 20),
+        ):
+            with self.subTest(value=value, unit=unit):
+                sensor.state = value
+                sensor.attributes = {"unit_of_measurement": unit} if unit else {}
+                self.assertAlmostEqual(entity.native_current_temperature, expected)
 
     async def test_repeated_unavailable_restarts_preserve_complete_snapshot(self):
         entity = self.entity()
