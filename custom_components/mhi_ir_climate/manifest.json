@@ -19,5 +19,5 @@
   "iot_class": "assumed_state",
   "issue_tracker": "https://github.com/mattbyte/MHI-IR-Climate/issues",
   "requirements": [],
-  "version": "0.1.14"
+  "version": "0.1.15"
 }
