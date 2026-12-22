@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from pytest_homeassistant.common import MockConfigEntry
 
 CLIMATE_ENTITY = "climate.test_ac"
+HUMIDITY_SENSOR = "sensor.room_humidity"
 TEMPERATURE_SENSOR = "sensor.room_temperature"
 
 

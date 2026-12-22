@@ -76,13 +76,19 @@ class MHIIRPowerLedSelect(SelectEntity, RestoreEntity):
             msg = f"Unsupported LED brightness: {option}"
             raise HomeAssistantError(msg)
 
-        self._attr_current_option = option
+        previous = self._runtime_data["led_brightness"]
         self._runtime_data["led_brightness"] = option
-        self.async_write_ha_state()
 
         climate_entity = self._runtime_data.get("climate_entity")
         if climate_entity is not None:
-            await climate_entity.async_send_current_state_if_on()
+            try:
+                await climate_entity.async_send_current_state_if_on()
+            except Exception:
+                self._runtime_data["led_brightness"] = previous
+                raise
+
+        self._attr_current_option = option
+        self.async_write_ha_state()
 
 
 class MHIIRInstallPositionSelect(SelectEntity, RestoreEntity):

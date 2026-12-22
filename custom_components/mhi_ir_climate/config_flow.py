@@ -83,6 +83,13 @@ class MHIIRClimateOptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 for key in (CONF_TEMPERATURE_SENSOR, CONF_HUMIDITY_SENSOR):
                     user_input.setdefault(key, None)
+                if user_input[CONF_NAME] != data[CONF_NAME]:
+                    # Save both at once, so that the entry reloads only once.
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry,
+                        title=user_input[CONF_NAME],
+                        options=user_input,
+                    )
                 return self.async_create_entry(title="", data=user_input)
 
         return self.async_show_form(

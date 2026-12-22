@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_USER
@@ -106,3 +107,23 @@ async def test_options_flow_clears_optional_sensor(
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert config_entry.options[CONF_TEMPERATURE_SENSOR] is None
+
+
+async def test_options_flow_renames_entry_with_one_reload(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    emitter: MockInfraredEmitterEntity,
+) -> None:
+    """A new name is used for the entry title too."""
+    await setup_entry(hass, config_entry)
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as reload_entry:
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], _user_input(emitter)
+        )
+        await hass.async_block_till_done()
+    assert config_entry.title == "Living AC"
+    assert config_entry.options[CONF_NAME] == "Living AC"
+    reload_entry.assert_called_once()

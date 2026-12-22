@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from math import isfinite
 from typing import TYPE_CHECKING, Any, cast
 
@@ -29,22 +31,23 @@ from homeassistant.const import (
     CONF_NAME,
     PRECISION_TENTHS,
     STATE_UNAVAILABLE,
-    STATE_UNKNOWN,
     UnitOfTemperature,
 )
 from homeassistant.core import (
+    CALLBACK_TYPE,
     Event,
     EventStateChangedData,
     HomeAssistant,
-    State,
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
+    ATTR_BOOST_ENDS_AT,
     ATTR_INFRARED_EMITTER_ENTITY_ID,
     ATTR_LAST_ON_HVAC_MODE,
     ATTR_LAST_SWING_HORIZONTAL_MODE,
@@ -73,7 +76,7 @@ from .ir_protocol import (
 )
 
 if TYPE_CHECKING:
-    from datetime import datetime
+    from collections.abc import AsyncIterator
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -95,7 +98,19 @@ ECO_PRESET_HVAC_MODES = (*PRESET_HVAC_MODES, HVACMode.DRY)
 AUTO_CLEAN_HVAC_MODES = (HVACMode.COOL, HVACMode.DRY, HVACMode.HEAT_COOL)
 MODES_WITHOUT_3D_AUTO = (HVACMode.DRY, HVACMode.FAN_ONLY)
 PRESETS_WITHOUT_3D_AUTO = (PRESET_BOOST, PRESET_ECO)
-BOOST_PRESET_SECONDS = 15 * 60
+BOOST_PRESET_DURATION = timedelta(minutes=15)
+COMMAND_STATE_ATTRIBUTES = (
+    "_attr_hvac_mode",
+    "_attr_native_target_temperature",
+    "_attr_fan_mode",
+    "_attr_preset_mode",
+    "_attr_swing_mode",
+    "_attr_swing_horizontal_mode",
+    "_last_on_hvac_mode",
+    "_last_swing_mode",
+    "_last_swing_horizontal_mode",
+    "_boost_ends_at",
+)
 SWING_3D_AUTO = "3D Auto"
 SWING_STOP = "Stop"
 _LOGGER = logging.getLogger(__name__)
@@ -168,7 +183,9 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         self._last_on_hvac_mode = HVACMode.COOL
         self._last_swing_mode: str | None = None
         self._last_swing_horizontal_mode: str | None = None
-        self._cancel_boost_reset = None
+        self._cancel_boost_reset: CALLBACK_TYPE | None = None
+        self._boost_ends_at: datetime | None = None
+        self._command_lock = asyncio.Lock()
 
         self._attr_name = self._name
         self._attr_unique_id = entry.unique_id or entry.entry_id
@@ -196,6 +213,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         """Restore state and subscribe to sensor/emitter changes."""
         await super().async_added_to_hass()
         await self._async_restore_previous_state()
+        self._update_room_readings()
         self.async_on_remove(self._cancel_boost_preset_reset)
 
         tracked_entity_ids = [self._emitter_entity_id]
@@ -219,24 +237,6 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         return state is not None and state.state != STATE_UNAVAILABLE
 
     @property
-    def native_current_temperature(self) -> float | None:
-        """Return the current room temperature."""
-        return self._read_sensor_float(
-            self._temperature_sensor_entity_id,
-            cast("float | None", self._attr_native_current_temperature),
-            temperature_unit=self._attr_native_temperature_unit,
-        )
-
-    @property
-    def current_humidity(self) -> int | None:
-        """Return the current room humidity."""
-        humidity = self._read_sensor_float(
-            self._humidity_sensor_entity_id,
-            cast("float | None", self._attr_current_humidity),
-        )
-        return None if humidity is None else round(humidity)
-
-    @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return integration-specific state attributes."""
         return {
@@ -247,8 +247,32 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
             ATTR_MODEL: DEVICE_MODEL,
         }
 
+    @contextlib.asynccontextmanager
+    async def _async_command(self) -> AsyncIterator[None]:
+        """
+        Run one command at a time, undoing its changes if it fails.
+
+        The new state is written only once the emitter has accepted the command.
+        """
+        async with self._command_lock:
+            previous = {name: getattr(self, name) for name in COMMAND_STATE_ATTRIBUTES}
+            try:
+                yield
+            except Exception:
+                for name, value in previous.items():
+                    setattr(self, name, value)
+                self._schedule_boost_preset_reset()
+                raise
+            finally:
+                self.async_write_ha_state()
+
     async def async_set_hvac_mode(self, hvac_mode: HVACMode | str) -> None:
         """Set HVAC mode and send a matching IR command."""
+        async with self._async_command():
+            await self._async_apply_hvac_mode(hvac_mode)
+
+    async def _async_apply_hvac_mode(self, hvac_mode: HVACMode | str) -> None:
+        """Change the HVAC mode as part of a running command."""
         mode = _coerce_hvac_mode(hvac_mode)
         if mode not in SUPPORTED_HVAC_MODES:
             msg = f"Unsupported HVAC mode: {hvac_mode}"
@@ -272,7 +296,6 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         self._ensure_fan_available_for_mode(mode)
         self._ensure_swing_available_for_mode(mode)
 
-        self.async_write_ha_state()
         await self._async_send_current_state(
             off_hvac_mode=previous_mode if powering_off else None,
             start_auto_clean=start_auto_clean,
@@ -280,17 +303,15 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set target temperature and send an IR command if the unit is on."""
-        temperature = kwargs.get(ATTR_TEMPERATURE)
-        if temperature is not None:
-            self._attr_native_target_temperature = _clamp_temperature(temperature)
+        async with self._async_command():
+            temperature = kwargs.get(ATTR_TEMPERATURE)
+            if temperature is not None:
+                self._attr_native_target_temperature = _clamp_temperature(temperature)
 
-        if hvac_mode := kwargs.get(ATTR_HVAC_MODE):
-            await self.async_set_hvac_mode(hvac_mode)
-            return
-
-        self.async_write_ha_state()
-        if self._attr_hvac_mode != HVACMode.OFF:
-            await self._async_send_current_state()
+            if hvac_mode := kwargs.get(ATTR_HVAC_MODE):
+                await self._async_apply_hvac_mode(hvac_mode)
+            else:
+                await self._async_send_if_on()
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set preset mode."""
@@ -303,31 +324,32 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
             msg = f"Unsupported preset mode: {preset_mode}"
             raise HomeAssistantError(msg)
 
-        if preset_mode not in (PRESET_NONE, PRESET_NIGHT_SETBACK) and not (
-            _preset_available_for_hvac_mode(
-                preset_mode,
-                _coerce_hvac_mode(cast("HVACMode | str", self._attr_hvac_mode)),
-            )
-        ):
-            available_modes = (
-                "cool, heat, dry, or heat/cool"
-                if preset_mode == PRESET_ECO
-                else "cool, heat, or heat/cool"
-            )
-            msg = f"Preset mode {preset_mode} is only available in {available_modes}"
-            raise HomeAssistantError(msg)
+        async with self._async_command():
+            if preset_mode not in (PRESET_NONE, PRESET_NIGHT_SETBACK) and not (
+                _preset_available_for_hvac_mode(
+                    preset_mode,
+                    _coerce_hvac_mode(cast("HVACMode | str", self._attr_hvac_mode)),
+                )
+            ):
+                available_modes = (
+                    "cool, heat, dry, or heat/cool"
+                    if preset_mode == PRESET_ECO
+                    else "cool, heat, or heat/cool"
+                )
+                msg = (
+                    f"Preset mode {preset_mode} is only available in {available_modes}"
+                )
+                raise HomeAssistantError(msg)
 
-        if preset_mode == PRESET_NIGHT_SETBACK:
-            self._attr_hvac_mode = HVACMode.HEAT
-            self._last_on_hvac_mode = HVACMode.HEAT
+            if preset_mode == PRESET_NIGHT_SETBACK:
+                self._attr_hvac_mode = HVACMode.HEAT
+                self._last_on_hvac_mode = HVACMode.HEAT
 
-        if preset_mode in PRESETS_WITHOUT_3D_AUTO:
-            self._exit_3d_auto()
+            if preset_mode in PRESETS_WITHOUT_3D_AUTO:
+                self._exit_3d_auto()
 
-        self._set_preset_mode_without_ir(preset_mode)
-        self.async_write_ha_state()
-        if self._attr_hvac_mode != HVACMode.OFF:
-            await self._async_send_current_state()
+            self._set_preset_mode_without_ir(preset_mode)
+            await self._async_send_if_on()
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Set fan speed and send an IR command if the unit is on."""
@@ -335,32 +357,22 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
             msg = f"Unsupported fan mode: {fan_mode}"
             raise HomeAssistantError(msg)
 
-        self._attr_fan_mode = (
-            DEFAULT_FAN_MODE if self._attr_hvac_mode == HVACMode.DRY else fan_mode
-        )
-        self.async_write_ha_state()
-        if self._attr_hvac_mode != HVACMode.OFF:
-            await self._async_send_current_state()
+        async with self._async_command():
+            self._attr_fan_mode = (
+                DEFAULT_FAN_MODE if self._attr_hvac_mode == HVACMode.DRY else fan_mode
+            )
+            await self._async_send_if_on()
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
         """Set vertical swing mode and send an IR command if the unit is on."""
         if swing_mode not in self._attr_swing_modes:
             msg = f"Unsupported swing mode: {swing_mode}"
             raise HomeAssistantError(msg)
-        if (
-            swing_mode == SWING_3D_AUTO
-            and self._attr_preset_mode in PRESETS_WITHOUT_3D_AUTO
-        ):
-            msg = (
-                f"3D Auto is not available while preset mode "
-                f"{self._attr_preset_mode} is active"
-            )
-            raise HomeAssistantError(msg)
 
-        self._set_vertical_swing_mode(swing_mode)
-        self.async_write_ha_state()
-        if self._attr_hvac_mode != HVACMode.OFF:
-            await self._async_send_current_state()
+        async with self._async_command():
+            self._check_3d_auto_allowed(swing_mode)
+            self._set_vertical_swing_mode(swing_mode)
+            await self._async_send_if_on()
 
     async def async_set_swing_horizontal_mode(
         self,
@@ -370,8 +382,16 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         if swing_horizontal_mode not in self._attr_swing_horizontal_modes:
             msg = f"Unsupported horizontal swing mode: {swing_horizontal_mode}"
             raise HomeAssistantError(msg)
+
+        async with self._async_command():
+            self._check_3d_auto_allowed(swing_horizontal_mode)
+            self._set_horizontal_swing_mode(swing_horizontal_mode)
+            await self._async_send_if_on()
+
+    def _check_3d_auto_allowed(self, swing_mode: str) -> None:
+        """Reject 3D Auto while a preset that excludes it is active."""
         if (
-            swing_horizontal_mode == SWING_3D_AUTO
+            swing_mode == SWING_3D_AUTO
             and self._attr_preset_mode in PRESETS_WITHOUT_3D_AUTO
         ):
             msg = (
@@ -379,11 +399,6 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
                 f"{self._attr_preset_mode} is active"
             )
             raise HomeAssistantError(msg)
-
-        self._set_horizontal_swing_mode(swing_horizontal_mode)
-        self.async_write_ha_state()
-        if self._attr_hvac_mode != HVACMode.OFF:
-            await self._async_send_current_state()
 
     async def async_turn_on(self) -> None:
         """Turn on using the last active mode."""
@@ -403,8 +418,11 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
                 ATTR_SWING_HORIZONTAL_MODE: self._attr_swing_horizontal_mode,
                 ATTR_LAST_SWING_MODE: self._last_swing_mode,
                 ATTR_LAST_SWING_HORIZONTAL_MODE: self._last_swing_horizontal_mode,
-                ATTR_CURRENT_TEMPERATURE: self.native_current_temperature,
-                ATTR_CURRENT_HUMIDITY: self.current_humidity,
+                ATTR_CURRENT_TEMPERATURE: self._attr_native_current_temperature,
+                ATTR_CURRENT_HUMIDITY: self._attr_current_humidity,
+                ATTR_BOOST_ENDS_AT: (
+                    self._boost_ends_at.isoformat() if self._boost_ends_at else None
+                ),
             }
         )
 
@@ -445,10 +463,15 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
             self._attr_preset_mode = preset_mode
 
         self._restore_swing_modes(attributes)
-        self._apply_mode_rules_after_restore()
+        self._apply_mode_rules_after_restore(attributes.get(ATTR_BOOST_ENDS_AT))
 
-        self._attr_native_current_temperature = attributes.get(ATTR_CURRENT_TEMPERATURE)
-        self._attr_current_humidity = attributes.get(ATTR_CURRENT_HUMIDITY)
+        if self._temperature_sensor_entity_id:
+            self._attr_native_current_temperature = attributes.get(
+                ATTR_CURRENT_TEMPERATURE
+            )
+        if self._humidity_sensor_entity_id:
+            humidity = attributes.get(ATTR_CURRENT_HUMIDITY)
+            self._attr_current_humidity = None if humidity is None else round(humidity)
 
     def _restore_hvac_modes(self, attributes: dict[str, Any]) -> None:
         """Restore the current and last active HVAC modes."""
@@ -483,7 +506,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
             horizontal_was_stored=horizontal_mode is not None
         )
 
-    def _apply_mode_rules_after_restore(self) -> None:
+    def _apply_mode_rules_after_restore(self, boost_ends_at: datetime | None) -> None:
         """Make restored settings consistent with the restored HVAC mode."""
         if (
             self._attr_preset_mode == PRESET_NIGHT_SETBACK
@@ -496,17 +519,29 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         ):
             self._set_preset_mode_without_ir(PRESET_NONE)
         elif self._attr_preset_mode == PRESET_BOOST:
-            self._schedule_boost_preset_reset()
+            self._restore_boost(boost_ends_at)
         if self._attr_preset_mode in PRESETS_WITHOUT_3D_AUTO:
             self._exit_3d_auto()
         self._ensure_fan_available_for_mode(self._attr_hvac_mode)
         self._ensure_swing_available_for_mode(self._attr_hvac_mode)
+
+    def _restore_boost(self, ends_at: datetime | None) -> None:
+        """Continue a restored Boost, or clear it if it has already ended."""
+        now = dt_util.utcnow()
+        if ends_at is not None and ends_at <= now:
+            self._set_preset_mode_without_ir(PRESET_NONE)
+            return
+        # Saves from older versions have no end time.
+        latest = now + BOOST_PRESET_DURATION
+        self._boost_ends_at = latest if ends_at is None else min(ends_at, latest)
+        self._schedule_boost_preset_reset()
 
     @callback
     def _async_tracked_state_changed(
         self, _event: Event[EventStateChangedData]
     ) -> None:
         """Update HA state when a configured source entity changes."""
+        self._update_room_readings()
         self.async_write_ha_state()
 
     async def _async_send_current_state(
@@ -554,30 +589,31 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
             context=self._context,
         )
 
-    def _read_sensor_float(
-        self,
-        entity_id: str | None,
-        fallback: float | None,
-        *,
-        temperature_unit: str | None = None,
+    def _update_room_readings(self) -> None:
+        """Take over live readings, keeping the last one while a sensor is down."""
+        temperature = self._read_sensor(
+            self._temperature_sensor_entity_id, self._attr_native_temperature_unit
+        )
+        if temperature is not None:
+            self._attr_native_current_temperature = temperature
+        humidity = self._read_sensor(self._humidity_sensor_entity_id)
+        if humidity is not None:
+            self._attr_current_humidity = round(humidity)
+
+    def _read_sensor(
+        self, entity_id: str | None, temperature_unit: str | None = None
     ) -> float | None:
-        """Read a numeric sensor state."""
+        """Return a live sensor reading, or None if it is not usable."""
         state = self.hass.states.get(entity_id) if entity_id is not None else None
-        if state is None:
-            return fallback
+        value = None if state is None else _finite_float(state.state)
+        if state is None or value is None or temperature_unit is None:
+            return value
 
-        if temperature_unit is None:
-            return _state_float(state, fallback)
-
-        # Restored temperatures are already native. Convert only live readings.
-        value = _state_float(state, None)
-        if value is None or not isfinite(value):
-            return fallback
         unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
         if unit is None or unit == temperature_unit:
             return value
         if unit not in TemperatureConverter.VALID_UNITS:
-            return fallback
+            return None
         return TemperatureConverter.convert(value, unit, temperature_unit)
 
     def _set_vertical_swing_mode(self, swing_mode: str) -> None:
@@ -665,16 +701,19 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
         """Update preset mode without sending an IR command."""
         self._attr_preset_mode = preset_mode
         if preset_mode == PRESET_BOOST:
-            self._schedule_boost_preset_reset()
+            self._boost_ends_at = dt_util.utcnow() + BOOST_PRESET_DURATION
         else:
-            self._cancel_boost_preset_reset()
+            self._boost_ends_at = None
+        self._schedule_boost_preset_reset()
 
     def _schedule_boost_preset_reset(self) -> None:
-        """Schedule Boost preset to clear in Home Assistant state only."""
+        """Schedule Boost, if active, to clear in Home Assistant state only."""
         self._cancel_boost_preset_reset()
+        if self._boost_ends_at is None:
+            return
         self._cancel_boost_reset = async_call_later(
             self.hass,
-            BOOST_PRESET_SECONDS,
+            max(self._boost_ends_at - dt_util.utcnow(), timedelta(0)),
             self._boost_preset_reset_elapsed,
         )
 
@@ -682,6 +721,7 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
     def _boost_preset_reset_elapsed(self, _now: datetime) -> None:
         """Clear Boost preset without sending IR."""
         self._cancel_boost_reset = None
+        self._boost_ends_at = None
         if self._attr_preset_mode == PRESET_BOOST:
             self._attr_preset_mode = PRESET_NONE
             self.async_write_ha_state()
@@ -712,25 +752,33 @@ class MHIIRClimateEntity(ClimateEntity, RestoreEntity):
 
     async def async_auto_clean_setting_changed(self, *, enabled: bool) -> None:
         """Send the state needed after the auto clean switch changes."""
-        if self._attr_hvac_mode != HVACMode.OFF or not enabled:
-            await self._async_send_current_state()
+        async with self._async_command():
+            if self._attr_hvac_mode != HVACMode.OFF or not enabled:
+                await self._async_send_current_state()
 
     async def async_send_install_position(self, install_position: str) -> None:
         """Send a one-shot installation position command."""
-        if self._attr_hvac_mode != HVACMode.OFF:
-            msg = "Installation position can only be changed while the AC is off"
-            raise HomeAssistantError(msg)
+        async with self._async_command():
+            if self._attr_hvac_mode != HVACMode.OFF:
+                msg = "Installation position can only be changed while the AC is off"
+                raise HomeAssistantError(msg)
 
-        await self._async_send_current_state(install_position=install_position)
+            await self._async_send_current_state(install_position=install_position)
 
     async def async_send_current_state_if_on(self) -> None:
         """Send the current IR state when the climate entity is on."""
-        if self._attr_hvac_mode != HVACMode.OFF:
-            await self._async_send_current_state()
+        async with self._async_command():
+            await self._async_send_if_on()
 
     async def async_force_send_current_state(self) -> None:
         """Force-send the current IR state."""
-        await self._async_send_current_state()
+        async with self._async_command():
+            await self._async_send_current_state()
+
+    async def _async_send_if_on(self) -> None:
+        """Send the current state as part of a running command, if on."""
+        if self._attr_hvac_mode != HVACMode.OFF:
+            await self._async_send_current_state()
 
 
 def _validated_restore_settings(settings: dict[str, Any]) -> dict[str, Any]:
@@ -769,6 +817,12 @@ def _validated_restore_settings(settings: dict[str, Any]) -> dict[str, Any]:
             result[key] = (
                 _clamp_temperature(number) if key == ATTR_TEMPERATURE else number
             )
+    boost_ends_at = settings.get(ATTR_BOOST_ENDS_AT)
+    if isinstance(boost_ends_at, str):
+        with contextlib.suppress(ValueError):
+            ends_at = datetime.fromisoformat(boost_ends_at)
+            if ends_at.tzinfo is not None:
+                result[ATTR_BOOST_ENDS_AT] = ends_at
     return result
 
 
@@ -821,17 +875,10 @@ def _clamp_temperature(value: Any) -> int:
     return min(MAX_TARGET_TEMPERATURE, max(MIN_TARGET_TEMPERATURE, temperature))
 
 
-def _state_float(state: State, fallback: float | None) -> float | None:
-    """Convert a state object to float when available."""
-    if state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
-        return fallback
-
-    return _maybe_float(state.state, fallback)
-
-
-def _maybe_float(value: Any, fallback: float | None = None) -> float | None:
-    """Convert a value to float or return a fallback."""
+def _finite_float(value: Any) -> float | None:
+    """Convert a value to a finite float, or return None."""
     try:
-        return float(value)
-    except TypeError, ValueError:
-        return fallback
+        number = float(value)
+    except TypeError, ValueError, OverflowError:
+        return None
+    return number if isfinite(number) else None

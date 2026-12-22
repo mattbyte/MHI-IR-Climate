@@ -65,7 +65,7 @@ During setup, choose:
 52aec31ae5f609f807ff004db25aa5ff007f80
 ```
 
-- **Room temperature sensor**: Optional sensor shown as the climate current temperature.
+- **Room temperature sensor**: Optional sensor shown as the climate current temperature. If the sensor becomes unavailable, its last reading stays on display.
 - **Room humidity sensor**: Optional sensor shown as the climate current humidity.
 
 The device model shown in Home Assistant is fixed as **MHI ZSA Series (Avanti)** because the current protocol profile is shared by the tested ZSA/Avanti units.
@@ -80,7 +80,7 @@ If a configured infrared emitter, temperature sensor, or humidity sensor is remo
 - Supports target temperatures from 18 C to 30 C in 1 C steps.
 - Supports fan speeds: `Auto`, `Very Low`, `Low`, `Medium`, and `High`.
 - Supports `Boost`, `Eco`, `Silent`, and `Night Setback` climate presets. Eco is available in every active mode except fan only, while `Night Setback` switches the entity to heat mode before sending the IR command.
-- Clears `Boost` in Home Assistant state after 15 minutes without sending another IR command.
+- Clears `Boost` in Home Assistant state after 15 minutes without sending another IR command, including when Home Assistant restarts in the meantime.
 - Keeps `Eco` active without a timeout and uses the unit's Eco fan override while preserving the selected fan speed in Home Assistant.
 - Supports vertical swing modes: `3D Auto`, `Stop`, `0 Deg`, `30 Deg`, `45 Deg`, `60 Deg`, `90 Deg`, and `Moving`.
 - Supports horizontal swing modes: `3D Auto`, `Stop`, `Hard Left`, `Left`, `Straight`, `Right`, `Hard Right`, `Wide`, `Narrow`, and `Moving`.
@@ -90,6 +90,8 @@ If a configured infrared emitter, temperature sensor, or humidity sensor is remo
 - Restores the last HVAC mode, target temperature, fan mode, preset, and swing mode after Home Assistant restarts.
 
 Climate settings are saved separately from entity availability. If the infrared emitter is unavailable during a restart or integration reload, the climate entity stays unavailable but retains its remembered settings until the emitter returns. Restoration and emitter recovery do not automatically transmit IR.
+
+If the emitter reports an error, the command is not kept: Home Assistant shows an error and the entity stays as it was, so you can try again.
 
 Existing saved states are supported on upgrade. Settings already lost by an older version cannot be reconstructed: reselect the intended mode and temperature once. Incomplete saved settings produce a warning in the Home Assistant log. Persistence uses Home Assistant's normal restore-storage lifecycle; abrupt power loss may still lose changes made since its last save.
 

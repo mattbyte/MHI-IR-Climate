@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -14,10 +15,20 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import State
-from pytest_homeassistant.common import mock_restore_cache_with_extra_data
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import (
+    async_fire_time_changed,
+    mock_restore_cache_with_extra_data,
+)
+
+from custom_components.mhi_ir_climate.const import (
+    CONF_HUMIDITY_SENSOR,
+    CONF_TEMPERATURE_SENSOR,
+)
 
 from .common import (
     CLIMATE_ENTITY,
+    HUMIDITY_SENSOR,
     TEMPERATURE_SENSOR,
     call_climate,
     climate_state,
@@ -26,6 +37,7 @@ from .common import (
 )
 
 if TYPE_CHECKING:
+    from freezegun.api import FrozenDateTimeFactory
     from homeassistant.core import HomeAssistant
     from pytest_homeassistant.common import MockConfigEntry
     from pytest_homeassistant.components.infrared.common import (
@@ -45,6 +57,7 @@ COMPLETE_SETTINGS = {
     "last_swing_horizontal_mode": "Left",
     "current_temperature": 19.5,
     "current_humidity": 65,
+    "boost_ends_at": None,
 }
 
 
@@ -245,3 +258,86 @@ async def test_mode_rules_apply_after_restore(
     assert settings["swing_mode"] == "Stop"
     assert settings["swing_horizontal_mode"] == "Stop"
     assert not emitter.send_command_calls
+
+
+async def test_sensor_dropout_keeps_latest_reading(
+    hass: HomeAssistant, config_entry: MockConfigEntry
+) -> None:
+    """A sensor that drops out leaves its last reading, not the saved one."""
+    await _restore(hass, config_entry, COMPLETE_SETTINGS)
+    latest = 26.0
+    for value in (str(latest), STATE_UNAVAILABLE, "nan"):
+        hass.states.async_set(TEMPERATURE_SENSOR, value)
+        await hass.async_block_till_done()
+        assert climate_state(hass).attributes["current_temperature"] == latest
+
+
+async def test_removed_sensors_clear_saved_readings(
+    hass: HomeAssistant, config_entry: MockConfigEntry
+) -> None:
+    """Readings are not restored once their sensor is no longer configured."""
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={CONF_TEMPERATURE_SENSOR: None, CONF_HUMIDITY_SENSOR: None},
+    )
+    settings = await _restore(hass, config_entry, COMPLETE_SETTINGS)
+    assert settings["current_temperature"] is None
+    assert settings["current_humidity"] is None
+
+
+@pytest.mark.parametrize("value", ["nan", "inf"])
+async def test_nonfinite_humidity_is_ignored(
+    hass: HomeAssistant, config_entry: MockConfigEntry, value: str
+) -> None:
+    """A humidity reading that is not a number does not block updates."""
+    hass.states.async_set(HUMIDITY_SENSOR, value)
+    await _restore(hass, config_entry, COMPLETE_SETTINGS)
+    state = climate_state(hass)
+    assert state.state == "heat"
+    assert state.attributes["current_humidity"] == COMPLETE_SETTINGS["current_humidity"]
+
+
+@pytest.mark.parametrize(
+    ("saved_minutes", "minutes_left"),
+    [(5, 5), (60, 15), (None, 15), ("bad", 15)],
+)
+async def test_boost_continues_after_restore(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    saved_minutes: int | str | None,
+    minutes_left: int,
+) -> None:
+    """Boost keeps its end time, and never lasts more than 15 minutes."""
+    ends_at = saved_minutes
+    if isinstance(saved_minutes, int):
+        ends_at = (dt_util.utcnow() + timedelta(minutes=saved_minutes)).isoformat()
+    extra = {
+        "version": 1,
+        "hvac_mode": "cool",
+        "temperature": 21,
+        "preset_mode": "boost",
+        "boost_ends_at": ends_at,
+    }
+    await _restore(hass, config_entry, extra)
+    for minutes, expected in ((minutes_left - 1, "boost"), (2, "none")):
+        freezer.tick(timedelta(minutes=minutes))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert climate_state(hass).attributes["preset_mode"] == expected
+
+
+async def test_boost_that_ended_while_stopped_is_cleared(
+    hass: HomeAssistant, config_entry: MockConfigEntry
+) -> None:
+    """Boost is off after a restart that outlasted it."""
+    extra = {
+        "version": 1,
+        "hvac_mode": "cool",
+        "temperature": 21,
+        "preset_mode": "boost",
+        "boost_ends_at": (dt_util.utcnow() - timedelta(minutes=1)).isoformat(),
+    }
+    settings = await _restore(hass, config_entry, extra)
+    assert settings["preset_mode"] == "none"
+    assert settings["boost_ends_at"] is None

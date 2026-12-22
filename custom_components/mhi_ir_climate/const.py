@@ -17,6 +17,7 @@ DEFAULT_NAME = "MHI Air Conditioner"
 
 DEVICE_MODEL = "MHI ZSA Series (Avanti)"
 
+ATTR_BOOST_ENDS_AT = "boost_ends_at"
 ATTR_INFRARED_EMITTER_ENTITY_ID = "infrared_emitter_entity_id"
 ATTR_LAST_ON_HVAC_MODE = "last_on_hvac_mode"
 ATTR_LAST_SWING_HORIZONTAL_MODE = "last_swing_horizontal_mode"

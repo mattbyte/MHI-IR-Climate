@@ -65,10 +65,16 @@ class MHIIRAutoCleanSwitch(SwitchEntity, RestoreEntity):
 
     async def _async_set_enabled(self, *, enabled: bool) -> None:
         """Set auto clean and send any required IR command."""
-        self._attr_is_on = enabled
+        previous = self._runtime_data["auto_clean"]
         self._runtime_data["auto_clean"] = enabled
-        self.async_write_ha_state()
 
         climate_entity = self._runtime_data.get("climate_entity")
         if climate_entity is not None:
-            await climate_entity.async_auto_clean_setting_changed(enabled=enabled)
+            try:
+                await climate_entity.async_auto_clean_setting_changed(enabled=enabled)
+            except Exception:
+                self._runtime_data["auto_clean"] = previous
+                raise
+
+        self._attr_is_on = enabled
+        self.async_write_ha_state()
