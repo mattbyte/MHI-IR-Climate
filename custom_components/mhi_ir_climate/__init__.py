@@ -1,16 +1,17 @@
+# Copyright (c) 2026 MHI IR Climate contributors
 """MHI IR Climate custom integration."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_RESTORED,
     EVENT_HOMEASSISTANT_STARTED,
 )
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import DOMAIN, PLATFORMS
@@ -24,12 +25,14 @@ from .ir_protocol import (
     DEFAULT_LED_BRIGHTNESS,
 )
 
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+
 ISSUE_INVALID_CONFIGURED_ENTITIES = "invalid_configured_entities"
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up MHI IR Climate from a config entry."""
-
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = {
         "climate_entity": None,
@@ -47,7 +50,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
@@ -57,13 +59,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload after options change."""
-
     await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Clean up the repair issue when a config entry is removed."""
-
     ir.async_delete_issue(hass, DOMAIN, _issue_id(entry))
 
 
@@ -140,7 +140,6 @@ def _async_validate_configured_entities(
     entry: ConfigEntry,
 ) -> None:
     """Create or clear the repair issue for invalid configured entities."""
-
     invalid_entity_ids = async_get_invalid_configured_entities(
         hass,
         _entry_config(entry),
@@ -169,17 +168,14 @@ def _async_validate_configured_entities(
 
 def _entry_config(entry: ConfigEntry) -> dict[str, Any]:
     """Return config entry data with options applied."""
-
     return {**entry.data, **entry.options}
 
 
 def _configured_entity_ids(entry: ConfigEntry) -> tuple[str, ...]:
     """Return entity IDs referenced by a config entry."""
-
     return async_configured_entity_ids(_entry_config(entry))
 
 
 def _issue_id(entry: ConfigEntry) -> str:
     """Return the stable repair issue ID for a config entry."""
-
     return f"{ISSUE_INVALID_CONFIGURED_ENTITIES}_{entry.entry_id}"

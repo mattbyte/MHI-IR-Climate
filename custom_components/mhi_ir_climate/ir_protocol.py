@@ -1,7 +1,9 @@
+# Copyright (c) 2026 MHI IR Climate contributors
 """Mitsubishi Heavy Industries ZSA-series IR command builder."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Final, Literal
 
 from infrared_protocols.commands import Command
@@ -16,6 +18,10 @@ BIT_MARK_US: Final = 400
 ZERO_SPACE_US: Final = 400
 ONE_SPACE_US: Final = 1_200
 TRAILER_MARK_US: Final = BIT_MARK_US
+
+FRAME_LENGTH: Final = 19
+MIN_TEMPERATURE_C: Final = 18
+MAX_TEMPERATURE_C: Final = 30
 
 TEMP_NIBBLE_START: Final = 64
 TEMP_COMP_START: Final = 56
@@ -87,6 +93,10 @@ PRESET_COMP_BYTE: Final = 16
 SILENT_PRESET_CODE: Final = 0x7F
 NIGHT_SETBACK_PRESET_CODE: Final = 0xBF
 NORMAL_PRESET_CODE: Final = 0xFF
+PRESET_CODES: Final = {
+    PRESET_SILENT: SILENT_PRESET_CODE,
+    PRESET_NIGHT_SETBACK: NIGHT_SETBACK_PRESET_CODE,
+}
 BOOST_FAN_MASK: Final = 0x08
 ECO_FAN_CODE: Final = 0xF9
 
@@ -208,169 +218,145 @@ class MHIIRCommand(Command):
         repeat_count: int = 0,
     ) -> None:
         """Initialize the command."""
-
         super().__init__(modulation=modulation, repeat_count=repeat_count)
         self._timings = timings
 
     def get_raw_timings(self) -> list[int]:
         """Return signed raw timings in microseconds."""
-
         return list(self._timings)
 
 
-def build_mhi_ir_command(
-    mode: Mode,
-    temperature_c: int,
-    power_on: bool,
-    base_frame_hex: str,
-    auto_clean: bool = DEFAULT_AUTO_CLEAN,
-    fan_mode: str = DEFAULT_FAN_MODE,
-    led_brightness: str = DEFAULT_LED_BRIGHTNESS,
-    preset_mode: str = DEFAULT_PRESET_MODE,
-    start_auto_clean: bool = False,
-    install_position: str | None = None,
-    swing_ud: str | None = None,
-    swing_lr: str | None = None,
-) -> MHIIRCommand:
-    """Build an MHI IR command for Home Assistant's infrared helpers."""
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ACFrameSettings:
+    """The complete air conditioner state encoded in one MHI frame."""
 
-    frame = build_ac_frame_bytes(
-        mode,
-        temperature_c,
-        power_on,
-        base_frame_hex=base_frame_hex,
-        auto_clean=auto_clean,
-        fan_mode=fan_mode,
-        led_brightness=led_brightness,
-        preset_mode=preset_mode,
-        start_auto_clean=start_auto_clean,
-        install_position=install_position,
-        swing_ud=swing_ud,
-        swing_lr=swing_lr,
-    )
-    pulses = frame_to_pulses_us(frame)
+    mode: Mode
+    temperature_c: int
+    power_on: bool
+    base_frame_hex: str
+    auto_clean: bool = DEFAULT_AUTO_CLEAN
+    fan_mode: str = DEFAULT_FAN_MODE
+    led_brightness: str = DEFAULT_LED_BRIGHTNESS
+    preset_mode: str = DEFAULT_PRESET_MODE
+    start_auto_clean: bool = False
+    install_position: str | None = None
+    swing_ud: str | None = None
+    swing_lr: str | None = None
+
+
+def build_mhi_ir_command(settings: ACFrameSettings) -> MHIIRCommand:
+    """Build an MHI IR command for Home Assistant's infrared helpers."""
+    pulses = frame_to_pulses_us(build_ac_frame_bytes(settings))
     return MHIIRCommand(_pulses_to_signed_timings(pulses))
 
 
 def validate_base_frame_hex(base_frame_hex: str) -> None:
     """Validate the configured 19-byte base frame."""
-
-    frame = bytes.fromhex(base_frame_hex)
-    if len(frame) != 19:
-        raise ValueError("base_frame_hex must decode to 19 bytes")
+    _decode_base_frame(base_frame_hex)
 
 
-def build_ac_frame_bytes(
-    mode: Mode,
-    temperature_c: int,
-    power_on: bool,
-    base_frame_hex: str,
-    auto_clean: bool = DEFAULT_AUTO_CLEAN,
-    fan_mode: str = DEFAULT_FAN_MODE,
-    led_brightness: str = DEFAULT_LED_BRIGHTNESS,
-    preset_mode: str = DEFAULT_PRESET_MODE,
-    start_auto_clean: bool = False,
-    install_position: str | None = None,
-    swing_ud: str | None = None,
-    swing_lr: str | None = None,
-) -> bytes:
+def build_ac_frame_bytes(settings: ACFrameSettings) -> bytes:
     """Return the 19-byte MHI AC frame for the requested state."""
+    if settings.mode not in MODE_CODES:
+        msg = f"mode must be one of {sorted(MODE_CODES)}"
+        raise ValueError(msg)
+    if not MIN_TEMPERATURE_C <= settings.temperature_c <= MAX_TEMPERATURE_C:
+        msg = f"temperature_c must be {MIN_TEMPERATURE_C}..{MAX_TEMPERATURE_C}"
+        raise ValueError(msg)
 
-    if mode not in MODE_CODES:
-        raise ValueError(f"mode must be one of {sorted(MODE_CODES)}")
-    if not 18 <= temperature_c <= 30:
-        raise ValueError("temperature_c must be 18..30")
+    frame = _decode_base_frame(settings.base_frame_hex)
+    _encode_mode(frame, settings)
+    _encode_temperature(frame, settings.temperature_c)
+    _encode_fan_and_preset(frame, settings)
+    _encode_swing_and_unit_settings(frame, settings)
 
-    frame = bytearray(bytes.fromhex(base_frame_hex))
-    if len(frame) != 19:
-        raise ValueError("base_frame_hex must decode to 19 bytes")
-
-    if start_auto_clean:
-        if mode not in AUTO_CLEAN_START_MODES:
-            raise ValueError(
-                "auto clean start can only be sent for cool, dry, or heat_cool"
-            )
-        power_on = True
-
-    mode_code = MODE_CODES[mode]
-    if start_auto_clean:
-        mode_code = (mode_code & 0x0F) | AUTO_CLEAN_START_MODE_NIBBLE
-    frame[MODE_BYTE] = mode_code
-    frame[MODE_COMP_BYTE] = mode_code ^ 0xFF
-
-    temp_code = temperature_c - 17
-    comp_code = 15 - temp_code
-    _set_nibble_lsb_first(frame, TEMP_NIBBLE_START, temp_code)
-    _set_nibble_lsb_first(frame, TEMP_COMP_START, comp_code)
-
-    fan_code = _pick_fan_code(fan_mode)
-    frame[FAN_BYTE] = fan_code
-    frame[FAN_COMP_BYTE] = fan_code ^ 0xFF
-
-    preset_mode = _pick_preset_mode(preset_mode)
-    if preset_mode == PRESET_BOOST:
-        frame[FAN_BYTE] = fan_code & ~BOOST_FAN_MASK
-        frame[FAN_COMP_BYTE] = frame[FAN_BYTE] ^ 0xFF
-    elif preset_mode == PRESET_ECO:
-        frame[FAN_BYTE] = ECO_FAN_CODE
-        frame[FAN_COMP_BYTE] = ECO_FAN_CODE ^ 0xFF
-
-    preset_code = NORMAL_PRESET_CODE
-    if preset_mode == PRESET_SILENT:
-        preset_code = SILENT_PRESET_CODE
-    elif preset_mode == PRESET_NIGHT_SETBACK:
-        preset_code = NIGHT_SETBACK_PRESET_CODE
-    frame[PRESET_BYTE] = preset_code
-    frame[PRESET_COMP_BYTE] = preset_code ^ 0xFF
-
-    led_brightness = _pick_led_brightness(led_brightness)
-    ud_code, lr_code = _pick_swing_codes(swing_ud, swing_lr)
-    lr_code = _apply_led_brightness_to_lr_code(lr_code, led_brightness)
-    frame[SWING_UD_BYTE] = ud_code
-    frame[SWING_UD_BYTE + 1] = ud_code ^ 0xFF
-    frame[SWING_LR_BYTE] = lr_code
-    frame[SWING_LR_BYTE + 1] = lr_code ^ 0xFF
-
-    if led_brightness == LED_BRIGHTNESS_OFF:
-        frame[LED_OFF_BYTE] &= ~LED_OFF_MASK
-    else:
-        frame[LED_OFF_BYTE] |= LED_OFF_MASK
-    if auto_clean:
-        frame[LED_OFF_BYTE] &= ~AUTO_CLEAN_MASK
-    else:
-        frame[LED_OFF_BYTE] |= AUTO_CLEAN_MASK
-    if install_position is not None:
-        position = normalize_install_position(install_position)
-        frame[LED_OFF_BYTE] = (
-            frame[LED_OFF_BYTE] & ~INSTALL_POSITION_MASK
-        ) | INSTALL_POSITION_CODES[position]
-    frame[LED_OFF_BYTE + 1] = frame[LED_OFF_BYTE] ^ 0xFF
-
-    if not power_on:
+    # Starting a clean cycle needs a powered-on frame.
+    if not settings.power_on and not settings.start_auto_clean:
         for bit_index in POWER_BITS:
             frame[bit_index // 8] ^= 1 << (bit_index % 8)
 
     return bytes(frame)
 
 
-def frame_to_pulses_us(
-    frame: bytes,
-    header_mark_us: int = HEADER_MARK_US,
-    header_space_us: int = HEADER_SPACE_US,
-    bit_mark_us: int = BIT_MARK_US,
-    zero_space_us: int = ZERO_SPACE_US,
-    one_space_us: int = ONE_SPACE_US,
-    trailer_mark_us: int = TRAILER_MARK_US,
-) -> list[int]:
-    """Convert a frame to alternating positive pulse/space durations."""
+def _decode_base_frame(base_frame_hex: str) -> bytearray:
+    """Decode a base frame and check its length."""
+    frame = bytearray.fromhex(base_frame_hex)
+    if len(frame) != FRAME_LENGTH:
+        msg = f"base_frame_hex must decode to {FRAME_LENGTH} bytes"
+        raise ValueError(msg)
+    return frame
 
-    pulses = [header_mark_us, header_space_us]
+
+def _encode_mode(frame: bytearray, settings: ACFrameSettings) -> None:
+    """Write the operating mode, or the clean-cycle start code for it."""
+    mode_code = MODE_CODES[settings.mode]
+    if settings.start_auto_clean:
+        if settings.mode not in AUTO_CLEAN_START_MODES:
+            msg = "auto clean start can only be sent for cool, dry, or heat_cool"
+            raise ValueError(msg)
+        mode_code = (mode_code & 0x0F) | AUTO_CLEAN_START_MODE_NIBBLE
+    frame[MODE_BYTE] = mode_code
+    frame[MODE_COMP_BYTE] = mode_code ^ 0xFF
+
+
+def _encode_temperature(frame: bytearray, temperature_c: int) -> None:
+    """Write the target temperature and its complement."""
+    temp_code = temperature_c - 17
+    _set_nibble_lsb_first(frame, TEMP_NIBBLE_START, temp_code)
+    _set_nibble_lsb_first(frame, TEMP_COMP_START, 15 - temp_code)
+
+
+def _encode_fan_and_preset(frame: bytearray, settings: ACFrameSettings) -> None:
+    """Write the fan speed and preset, which share the fan bytes."""
+    fan_code = _pick_fan_code(settings.fan_mode)
+    preset_mode = normalize_preset_mode(settings.preset_mode)
+    if preset_mode == PRESET_BOOST:
+        fan_code &= ~BOOST_FAN_MASK
+    elif preset_mode == PRESET_ECO:
+        fan_code = ECO_FAN_CODE
+    frame[FAN_BYTE] = fan_code
+    frame[FAN_COMP_BYTE] = fan_code ^ 0xFF
+
+    preset_code = PRESET_CODES.get(preset_mode, NORMAL_PRESET_CODE)
+    frame[PRESET_BYTE] = preset_code
+    frame[PRESET_COMP_BYTE] = preset_code ^ 0xFF
+
+
+def _encode_swing_and_unit_settings(
+    frame: bytearray, settings: ACFrameSettings
+) -> None:
+    """Write swing, LED brightness, auto clean and installation position."""
+    led_brightness = _pick_led_brightness(settings.led_brightness)
+    ud_code, lr_code = _pick_swing_codes(settings.swing_ud, settings.swing_lr)
+    lr_code = _apply_led_brightness_to_lr_code(lr_code, led_brightness)
+    frame[SWING_UD_BYTE] = ud_code
+    frame[SWING_UD_BYTE + 1] = ud_code ^ 0xFF
+    frame[SWING_LR_BYTE] = lr_code
+    frame[SWING_LR_BYTE + 1] = lr_code ^ 0xFF
+
+    # A cleared bit turns the LED off, or auto clean on.
+    unit_code = frame[LED_OFF_BYTE] | LED_OFF_MASK | AUTO_CLEAN_MASK
+    if led_brightness == LED_BRIGHTNESS_OFF:
+        unit_code &= ~LED_OFF_MASK
+    if settings.auto_clean:
+        unit_code &= ~AUTO_CLEAN_MASK
+    if settings.install_position is not None:
+        position = normalize_install_position(settings.install_position)
+        unit_code &= ~INSTALL_POSITION_MASK
+        unit_code |= INSTALL_POSITION_CODES[position]
+    frame[LED_OFF_BYTE] = unit_code
+    frame[LED_OFF_BYTE + 1] = unit_code ^ 0xFF
+
+
+def frame_to_pulses_us(frame: bytes) -> list[int]:
+    """Convert a frame to alternating positive pulse/space durations."""
+    pulses = [HEADER_MARK_US, HEADER_SPACE_US]
     for byte in frame:
         for bit_position in range(8):
             bit = (byte >> bit_position) & 1
-            pulses.append(bit_mark_us)
-            pulses.append(one_space_us if bit else zero_space_us)
-    pulses.append(trailer_mark_us)
+            pulses.append(BIT_MARK_US)
+            pulses.append(ONE_SPACE_US if bit else ZERO_SPACE_US)
+    pulses.append(TRAILER_MARK_US)
     return pulses
 
 
@@ -398,8 +384,7 @@ def _normalize_swing(value: str | None) -> str | None:
     normalized = normalized.replace("/", "_").replace("-", "_").replace(" ", "_")
     while "__" in normalized:
         normalized = normalized.replace("__", "_")
-    normalized = normalized.replace("3dauto", "3d_auto")
-    return normalized
+    return normalized.replace("3dauto", "3d_auto")
 
 
 def _normalize_fan_mode(value: str) -> str:
@@ -413,34 +398,36 @@ def _normalize_fan_mode(value: str) -> str:
 def _pick_fan_code(fan_mode: str) -> int:
     normalized = _normalize_fan_mode(fan_mode)
     if normalized not in FAN_CODES:
-        raise ValueError(f"Unknown fan mode: {fan_mode}")
+        msg = f"Unknown fan mode: {fan_mode}"
+        raise ValueError(msg)
     return FAN_CODES[normalized]
 
 
-def _pick_preset_mode(preset_mode: str) -> str:
-    return normalize_preset_mode(preset_mode)
-
-
 def normalize_preset_mode(preset_mode: str) -> str:
+    """Return the canonical name of a preset mode."""
     normalized = str(preset_mode).strip().lower().replace("-", "_").replace(" ", "_")
     if normalized not in PRESET_KEYS:
-        raise ValueError(f"Unknown preset mode: {preset_mode}")
+        msg = f"Unknown preset mode: {preset_mode}"
+        raise ValueError(msg)
     return PRESET_KEYS[normalized]
 
 
 def normalize_install_position(install_position: str) -> str:
+    """Return the canonical name of an installation position."""
     normalized = (
         str(install_position).strip().lower().replace("-", "_").replace(" ", "_")
     )
     if normalized not in INSTALL_POSITION_KEYS:
-        raise ValueError(f"Unknown installation position: {install_position}")
+        msg = f"Unknown installation position: {install_position}"
+        raise ValueError(msg)
     return INSTALL_POSITION_KEYS[normalized]
 
 
 def _pick_led_brightness(led_brightness: str) -> str:
     normalized = str(led_brightness).strip().lower().replace("-", "_").replace(" ", "_")
     if normalized not in LED_BRIGHTNESS_KEYS:
-        raise ValueError(f"Unknown LED brightness: {led_brightness}")
+        msg = f"Unknown LED brightness: {led_brightness}"
+        raise ValueError(msg)
     return LED_BRIGHTNESS_KEYS[normalized]
 
 
@@ -469,14 +456,16 @@ def _pick_swing_codes(
     elif ud in UD_CODES:
         ud_code = UD_CODES[ud]
     else:
-        raise ValueError(f"Unknown up/down swing mode: {swing_ud}")
+        msg = f"Unknown up/down swing mode: {swing_ud}"
+        raise ValueError(msg)
 
     if lr is None:
         lr_code = LR_CODES["stop"]
     elif lr in LR_CODES:
         lr_code = LR_CODES[lr]
     else:
-        raise ValueError(f"Unknown left/right swing mode: {swing_lr}")
+        msg = f"Unknown left/right swing mode: {swing_lr}"
+        raise ValueError(msg)
 
     return ud_code, lr_code
 

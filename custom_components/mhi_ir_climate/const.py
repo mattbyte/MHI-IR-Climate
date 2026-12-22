@@ -1,3 +1,4 @@
+# Copyright (c) 2026 MHI IR Climate contributors
 """Constants for the MHI IR Climate integration."""
 
 from __future__ import annotations
