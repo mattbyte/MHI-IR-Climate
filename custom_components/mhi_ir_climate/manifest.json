@@ -1,15 +1,23 @@
 {
   "domain": "mhi_ir_climate",
   "name": "MHI IR Climate",
-  "version": "0.1.14",
-  "documentation": "https://github.com/mattbyte/MHI-IR-Climate",
-  "issue_tracker": "https://github.com/mattbyte/MHI-IR-Climate/issues",
-  "codeowners": ["@mattbyte"],
-  "dependencies": ["infrared"],
-  "after_dependencies": ["z2m_ir_bridge"],
-  "requirements": [],
+  "after_dependencies": [
+    "z2m_ir_bridge"
+  ],
+  "categories": [
+    "climate.heat_pumps_air_conditioning"
+  ],
+  "codeowners": [
+    "@mattbyte"
+  ],
   "config_flow": true,
-  "iot_class": "assumed_state",
+  "dependencies": [
+    "infrared"
+  ],
+  "documentation": "https://github.com/mattbyte/MHI-IR-Climate",
   "integration_type": "device",
-  "homeassistant": "2026.11.0"
+  "iot_class": "assumed_state",
+  "issue_tracker": "https://github.com/mattbyte/MHI-IR-Climate/issues",
+  "requirements": [],
+  "version": "0.1.14"
 }
