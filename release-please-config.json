@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "5ee91aefbf23586ede84a8c25d7188054867ff10",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "include-component-in-tag": false,
+      "include-v-in-tag": false,
+      "bump-minor-pre-major": true,
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "custom_components/mhi_ir_climate/manifest.json",
+          "jsonpath": "$.version"
+        }
+      ]
+    }
+  }
+}
